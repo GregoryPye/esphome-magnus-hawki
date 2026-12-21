@@ -61,6 +61,68 @@ button:
       name: "Oil Tank Read Cache"
 ```
 
+### Passive-only operation (recommended for battery life)
+
+To avoid even the boot-time connection, use these settings and omit both
+HAWKi buttons (and any automations that invoke them):
+
+```yaml
+esp32_ble_tracker:
+  scan_parameters:
+    active: false
+
+ble_client:
+  - mac_address: "XX:XX:XX:XX:XX:XX"
+    id: hawki_ble
+    auto_connect: false
+
+magnus_hawki:
+  id: hawki
+  ble_client_id: hawki_ble
+  update_interval: never
+
+sensor:
+  - platform: magnus_hawki
+    distance:
+      name: "Oil Tank Ullage"
+    battery_level:
+      name: "Oil Tank Battery"
+    temperature:
+      name: "Oil Tank Sensor Temperature"
+    firmware_version:
+      name: "Oil Tank Firmware"
+  - platform: ble_rssi
+    mac_address: "XX:XX:XX:XX:XX:XX"
+    name: "Oil Tank BLE RSSI"
+
+text_sensor:
+  - platform: magnus_hawki
+    radar_timestamp:
+      name: "Oil Radar Timestamp"
+```
+
+The BLE client remains configured for compatibility; disabling auto-connect and
+periodic updates prevents connections. Do not expose the cache/measure buttons
+with these settings: manual connection operations require auto-connect.
+
+The raw timestamp is a decimal string (device Unix seconds, not necessarily
+accurate absolute UTC). It is kept as text to avoid precision loss in ESPHome
+float sensors. The first accepted frame after boot is a baseline; a strictly
+forward marker is evidence of a new radar measurement, even if distance is
+unchanged. An older marker is ignored. A backward adjustment of the HAWKi
+clock may require restarting the ESP32 to establish a new baseline.
+
+When the `radar_timestamp` text sensor publishes, an automation may read
+`id(hawki).advertisement_is_new()`, `id(hawki).advertised_distance()` and
+`id(hawki).advertisement_age_bound_seconds()`. The age bound is elapsed local
+monotonic seconds since the previous accepted advertisement, rounded up;
+it is meaningful only when `advertisement_is_new()` is true, and may be large
+after a reception outage. Applications can continue ageing the value using
+local monotonic time, without assuming the sensor's clock is correct.
+No-target or zero-distance frames do not publish a timestamp or distance.
+The last valid data is retained; check its freshness rather than treating
+invalid frames as full or empty tanks.
+
 ### Configuration Variables
 
 **Hub (`magnus_hawki`)**
@@ -78,13 +140,16 @@ button:
 |---|---|---|
 | `distance` | mm | Raw distance from radar sensor to oil surface |
 | `level` | % | Oil level percentage (requires `tank_height`) |
-| `battery_level` | % | HAWKi battery, decoded from advertisements (the value the Magnus app shows) |
+| `battery_level` | % | HAWKi battery, decoded from advertisements (the value the Magnus app shows); values over 100 are ignored |
+| `temperature` | °C | Experimental sensor temperature from advertisements (not calibrated ambient air temperature) |
+| `firmware_version` | — | Raw advertised firmware version byte |
 
 **Text Sensor Platform**
 
 | Sensor | Description |
 |---|---|
 | `last_read` | Time the ESP32 last got a reading (`YYYY-MM-DD HH:MM:SS`, ESP32 local time). Needs a `time:` source, shows `unknown` until time is synced |
+| `radar_timestamp` | Raw advertised device measurement timestamp (decimal text); published only with valid advertised distance, no ESP32 time source required |
 
 **Button Platform**
 
@@ -122,14 +187,14 @@ For example, with `offset: 0` and `tank_height: 1040`, a distance reading of 95m
 The component gets readings in three ways, all designed to preserve the HAWKi's CR123A battery.
 
 **Advertisements (passive, no connection):**
-The HAWKi measures hourly and broadcasts the latest reading in its BLE advertisements, along with its battery level. The component decodes every advertisement it hears: battery is published when it changes, and distance/level/`last_read` are published whenever the advertised reading time changes. This costs the HAWKi nothing extra and never blocks the Magnus app. Format: [Advertisement data](docs/ble-protocol.md#advertisement-data).
+The HAWKi measures hourly and broadcasts the latest reading in its BLE advertisements, along with its battery level. The component decodes every advertisement it hears: battery is published when it changes, and distance/level/`last_read` are published for a valid baseline or forward advertised reading time. Duplicate and older reading times do not reset freshness. This costs the HAWKi nothing extra and never blocks the Magnus app. Format: [Advertisement data](docs/ble-protocol.md#advertisement-data).
 
 For the two connection modes below, the BLE client stays disabled between operations and only connects when it needs a reading.
 
 **Cached read (every `update_interval`, or the `read_cache` button):**
 1. **Connect** to the HAWKi via `ble_client`
 2. **Read** characteristic `1962` for the cached measurement, e.g. `00095 001 304 0` (first field = distance in mm)
-3. **Disconnect** immediately (~3 seconds total). The radar is not powered on.
+3. **Disconnect** immediately (~3 seconds total). A connection can nevertheless trigger a burst of radar measurements.
 
 **Fresh measurement (the `measure` button):**
 1. **Connect** and subscribe to `1969` (debug log, required for the radar to power on)
@@ -164,7 +229,7 @@ The component disconnects after each operation so the Magnus app can connect nor
 
 **Stale readings:**
 - Advertisements bring a new reading about once an hour, which is how often the HAWKi measures
-- The default `update_interval` of 4 hours also connects to read the cache. Each connection makes the HAWKi measure repeatedly for a few minutes, so shorter intervals cost battery. With advertisements working, `update_interval: never` avoids connections entirely
+- The default `update_interval` of 4 hours also connects to read the cache. Each connection makes the HAWKi measure repeatedly for a few minutes, so shorter intervals cost battery. With advertisements working, use `update_interval: never` and `auto_connect: false`, and omit connection buttons, to avoid connections entirely
 
 **Distance shows 99999:**
 - This means the radar detected no target (empty tank or sensor not aimed correctly)
@@ -192,3 +257,6 @@ MIT License - see [LICENSE](LICENSE).
 ## Credits
 
 BLE protocol reverse-engineered using nRF Connect on iOS. No authentication is required to communicate with the device.
+
+Advertisement decoding and connection fixes: [Huckcity, PR #2](https://github.com/denislooby/esphome-magnus-hawki/pull/2). Experimental temperature decoding: njc-paul, in the same PR discussion. Host-side decoder and timestamp-order tests can be run with `g++ -std=c++17 tests/test_advertisement.cpp -o /tmp/test_hawki && /tmp/test_hawki`. They do not replace a hardware build/test.
+
