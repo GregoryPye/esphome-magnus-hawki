@@ -35,7 +35,7 @@ int main() {
   assert(o.observe(measure(1000,605),102,bound)==Order::DUPLICATE);
   // Even unchanged ullage is a new radar reading when timestamp advances.
   assert(o.observe(measure(2000,605),103,bound)==Order::NEWER && bound==2);
-  assert(o.observe(measure(1000,390),200,bound)==Order::OLDER);
+  assert(o.observe(measure(1000,390),200,bound)==Order::BACKWARD_PENDING);
   assert(o.distance==605 && o.marker==2000);
   assert(o.observe(measure(3000,16382),300,bound)==Order::INVALID);
   assert(o.marker==2000 && o.distance==605);
@@ -43,7 +43,34 @@ int main() {
   assert(accepted(Order::BASELINE) && !fresh(Order::BASELINE));
   assert(accepted(Order::DISTANCE_CHANGED) && fresh(Order::DISTANCE_CHANGED));
   assert(accepted(Order::NEWER) && fresh(Order::NEWER));
-  assert(!accepted(Order::INVALID) && !accepted(Order::OLDER) && !accepted(Order::DUPLICATE));
+  assert(!accepted(Order::INVALID) && !accepted(Order::BACKWARD_PENDING) && !accepted(Order::DUPLICATE));
+  assert(accepted(Order::BACKWARD_CONFIRMED) && fresh(Order::BACKWARD_CONFIRMED));
+  assert(!fresh(Order::BACKWARD_PENDING));
+  // Replay Greg's real observed backward jump (decoded from actual adverts).
+  const uint8_t before[]{0xB3,0x74,0x93,0x18,0x16,0x31,0x60,0xC1,0x02,0x13};
+  const uint8_t after[]{0x83,0x95,0x43,0x8B,0xE0,0x1F,0x60,0xC9,0x02,0x13};
+  Advertisement prev{}, next{};
+  assert(decode(before,10,prev) && prev.timestamp==1636382539 && prev.distance==785);
+  assert(decode(after,10,next) && next.timestamp==146028888 && next.distance==510);
+  ReadingOrder backwards;
+  assert(backwards.observe(prev,1,bound)==Order::BASELINE);
+  assert(backwards.observe(next,11,bound)==Order::BACKWARD_PENDING);
+  assert(backwards.marker==prev.timestamp && backwards.distance==prev.distance && bound==0);
+  // A repeat of the currently accepted pair cancels the pending candidate.
+  assert(backwards.observe(prev,21,bound)==Order::DUPLICATE);
+  assert(backwards.observe(next,31,bound)==Order::BACKWARD_PENDING);
+  // An invalid or different measurement cannot confirm the candidate.
+  assert(backwards.observe(measure(next.timestamp,0),41,bound)==Order::INVALID);
+  assert(backwards.observe(next,51,bound)==Order::BACKWARD_PENDING);
+  assert(backwards.observe(measure(next.timestamp,511),61,bound)==Order::BACKWARD_PENDING);
+  assert(backwards.observe(next,71,bound)==Order::BACKWARD_PENDING);
+  assert(backwards.observe(next,81,bound)==Order::BACKWARD_CONFIRMED && bound==61);
+  assert(backwards.marker==next.timestamp && backwards.distance==510);
+  assert(backwards.observe(next,91,bound)==Order::DUPLICATE && bound==0);
+  // A backwards marker alone also constitutes a change after confirmation.
+  assert(backwards.observe(measure(next.timestamp-1,510),101,bound)==Order::BACKWARD_PENDING);
+  assert(backwards.observe(measure(next.timestamp-1,510),111,bound)==Order::BACKWARD_CONFIRMED);
+  assert(backwards.observe(measure(next.timestamp+3600,510),121,bound)==Order::NEWER);
   ReadingOrder invalid_first;
   assert(invalid_first.observe(measure(1000,0),1,bound)==Order::INVALID);
   assert(!invalid_first.seen);

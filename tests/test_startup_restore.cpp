@@ -1,4 +1,5 @@
 #include "../components/oil_monitor_support/oil_monitor.h"
+#include "../components/magnus_hawki/advertisement.h"
 #include <cassert>
 using namespace oil_monitor;
 int main() {
@@ -63,4 +64,43 @@ int main() {
   const auto old=std::to_string(marker)+":605:"+std::to_string(now-7*3600);
   assert(stale.restore_reference(old,now,10) && stale.stale(10));
   assert(stale.age_label(10)=="Last read 07:00 ago");
+
+  // Model the ESPHome callback from accepted advertisements to diagnostics
+  // and the monitor, including reboot restoration of the corrected pair.
+  using namespace esphome::magnus_hawki;
+  ReadingOrder order;
+  Diagnostics diag;
+  Monitor monitor;
+  auto receive = [&](uint32_t marker, uint16_t distance, uint64_t up) {
+    uint32_t bound;
+    const auto outcome=order.observe(Advertisement{marker,distance,88,29,19},up,bound);
+    if (accepted(outcome)) {
+      diag.observe_radar(std::to_string(marker));
+      monitor.ingest_radar(distance,esphome::magnus_hawki::fresh(outcome),diag.radar_marker,now+up,up);
+    }
+    return outcome;
+  };
+  assert(receive(marker-3600,785,10)==Order::BASELINE);
+  assert(receive(marker,785,20)==Order::NEWER);
+  assert(diag.interval_seconds()==3600);
+  assert(receive(146028888,510,30)==Order::BACKWARD_PENDING);
+  assert(monitor.raw==785 && monitor.measured==now+20 && diag.radar_marker==marker);
+  assert(receive(146028888,510,40)==Order::BACKWARD_CONFIRMED);
+  assert(diag.radar_marker==146028888 && std::isnan(diag.interval_seconds()));
+  assert(monitor.raw==510 && monitor.measured==now+40 && !monitor.stale(40));
+  assert(receive(146028888,510,50)==Order::DUPLICATE);
+  assert(monitor.measured==now+40);
+  const auto new_ref=monitor.measurement_reference();
+  assert(new_ref=="146028888:510:"+std::to_string(now+40));
+  Monitor reboot;
+  reboot.ingest_radar(510,false,146028888,now+60,1);
+  assert(reboot.restore_state(stamps,ullages,new_ref,now+60,2));
+  assert(reboot.measured==now+40 && reboot.measurement_reference()==new_ref);
+  assert(receive(146032488,510,60)==Order::NEWER);
+  assert(diag.interval_seconds()==3600);
+  assert(receive(146032488,515,70)==Order::DISTANCE_CHANGED);
+  assert(std::isnan(diag.interval_seconds()) && monitor.measured==now+70);
+  diag.observe_radar("4294967296");
+  diag.observe_radar("not a marker");
+  assert(diag.radar_marker==146032488 && std::isnan(diag.interval_seconds()));
 }

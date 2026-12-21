@@ -82,9 +82,11 @@ struct Diagnostics {
     const uint32_t next=uint32_t(parsed);
     if (marker_seen) {
       const uint32_t delta=next-radar_marker;
-      if (delta==0 || delta>=0x80000000UL) return;
-      radar_interval=delta;
-      interval_known=true;
+      // Only called for accepted measurements, not repeated advertisements.
+      // A stuck or backwards marker cannot establish the latest interval,
+      // but its raw value must still follow the accepted ullage.
+      interval_known=delta>0 && delta<0x80000000UL;
+      radar_interval=interval_known ? delta : 0;
     }
     radar_marker=next;
     marker_seen=true;

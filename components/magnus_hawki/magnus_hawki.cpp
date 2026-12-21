@@ -393,7 +393,7 @@ bool MagnusHawki::parse_device(const esp32_ble_tracker::ESPBTDevice &device) {
     const auto order = this->advertisement_order_.observe(adv, now, age_bound);
     ESP_LOGD(TAG, "BLE adv raw=%s timestamp=%u ullage=%u mm decision=%s", raw,
              unsigned(adv.timestamp), unsigned(adv.distance), order_reason(order));
-    if (order == Order::OLDER)
+    if (order == Order::BACKWARD_PENDING)
       return true;
 
     if (this->battery_sensor_ != nullptr && adv.valid_battery() &&
