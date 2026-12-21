@@ -8,10 +8,15 @@ from . import magnus_hawki_ns, MagnusHawki, CONF_MAGNUS_HAWKI_ID
 DEPENDENCIES = ["magnus_hawki"]
 
 CONF_LAST_READ = "last_read"
+CONF_RADAR_TIMESTAMP = "radar_timestamp"
 
 CONFIG_SCHEMA = cv.Schema(
     {
         cv.GenerateID(CONF_MAGNUS_HAWKI_ID): cv.use_id(MagnusHawki),
+        cv.Optional(CONF_RADAR_TIMESTAMP): text_sensor.text_sensor_schema(
+            icon="mdi:clock-outline",
+            entity_category="diagnostic",
+        ),
         cv.Optional(CONF_LAST_READ): text_sensor.text_sensor_schema(
             icon="mdi:clock-outline",
         ),
@@ -25,3 +30,9 @@ async def to_code(config):
     if last_read_config := config.get(CONF_LAST_READ):
         sens = await text_sensor.new_text_sensor(last_read_config)
         cg.add(parent.set_last_read_sensor(sens))
+
+
+
+    if timestamp_config := config.get(CONF_RADAR_TIMESTAMP):
+        sens = await text_sensor.new_text_sensor(timestamp_config)
+        cg.add(parent.set_radar_timestamp_sensor(sens))
