@@ -4,6 +4,8 @@
 
 #include "esphome/core/log.h"
 #include <cstdlib>
+#include <cstdio>
+#include "esp_timer.h"
 #include <cstring>
 #include <ctime>
 #include <string>
@@ -29,10 +31,6 @@ static const esp32_ble_tracker::ESPBTUUID CHAR_CACHED =
 static const esp32_ble_tracker::ESPBTUUID CHAR_DEBUG =
     esp32_ble_tracker::ESPBTUUID::from_raw("00001969-1322-ffdd-3533-886fdadce133");
 
-// Advertisement manufacturer data (see docs/ble-protocol.md#advertisement-data)
-static const uint8_t ADV_FORMAT = 3;                  // low nibble of the first byte
-static const uint16_t ADV_DISTANCE_NO_TARGET = 16382;  // 16382/16383: no radar target
-
 void MagnusHawki::setup() {
   ESP_LOGCONFIG(TAG, "Setting up Magnus HAWKi...");
   // Start with BLE client disabled - we connect on demand
@@ -47,6 +45,9 @@ void MagnusHawki::dump_config() {
   LOG_SENSOR("  ", "Distance", this->distance_sensor_);
   LOG_SENSOR("  ", "Level", this->level_sensor_);
   LOG_SENSOR("  ", "Battery", this->battery_sensor_);
+  LOG_SENSOR("  ", "Temperature (experimental)", this->temperature_sensor_);
+  LOG_SENSOR("  ", "Firmware version", this->firmware_sensor_);
+  LOG_TEXT_SENSOR("  ", "Radar timestamp", this->radar_timestamp_sensor_);
   LOG_TEXT_SENSOR("  ", "Last Read", this->last_read_sensor_);
   LOG_UPDATE_INTERVAL(this);
 }
@@ -372,31 +373,49 @@ bool MagnusHawki::parse_device(const esp32_ble_tracker::ESPBTDevice &device) {
     b[0] = uuid.uuid.uuid16 & 0xFF;
     b[1] = uuid.uuid.uuid16 >> 8;
     std::memcpy(b + 2, md.data.data(), 8);
-    if ((b[0] & 0x0F) != ADV_FORMAT)
+    Advertisement adv{};
+    if (!decode(b, sizeof(b), adv))
       continue;
 
-    // One little-endian 80-bit value: bits 0-3 format, 4-35 reading time (unix s),
-    // 36-49 distance (mm), 50-58 unknown, 59-65 battery (%), 72-79 firmware version
-    uint32_t timestamp = (b[0] >> 4) | (uint32_t(b[1]) << 4) | (uint32_t(b[2]) << 12) |
-                         (uint32_t(b[3]) << 20) | (uint32_t(b[4] & 0x0F) << 28);
-    uint16_t distance = (b[4] >> 4) | (uint16_t(b[5]) << 4) | (uint16_t(b[6] & 0x03) << 12);
-    uint8_t battery = (b[7] >> 3) | ((b[8] & 0x03) << 5);
+    const uint64_t now = uint64_t(esp_timer_get_time() / 1000000);
+    uint32_t age_bound;
+    const auto order = this->advertisement_order_.observe(adv.timestamp, now, age_bound);
+    if (order == Order::OLDER)
+      return true;
 
-    if (this->battery_sensor_ != nullptr &&
-        (!this->battery_sensor_->has_state() || this->battery_sensor_->state != battery)) {
-      this->battery_sensor_->publish_state(battery);
+    if (this->battery_sensor_ != nullptr && adv.valid_battery() &&
+        (!this->battery_sensor_->has_state() || this->battery_sensor_->state != adv.battery)) {
+      this->battery_sensor_->publish_state(adv.battery);
+    }
+    // Experimental decode from njc-paul's PR #2 comment.
+    if (this->temperature_sensor_ != nullptr &&
+        (!this->temperature_sensor_->has_state() || this->temperature_sensor_->state != adv.temperature)) {
+      this->temperature_sensor_->publish_state(adv.temperature);
+    }
+    if (this->firmware_sensor_ != nullptr &&
+        (!this->firmware_sensor_->has_state() || this->firmware_sensor_->state != adv.firmware)) {
+      this->firmware_sensor_->publish_state(adv.firmware);
     }
 
-    if (timestamp != this->last_adv_timestamp_) {
-      this->last_adv_timestamp_ = timestamp;
-      ESP_LOGD(TAG, "Advertised reading: time=%u distance=%u battery=%u%% firmware=%u",
-               (unsigned) timestamp, (unsigned) distance, (unsigned) battery, (unsigned) b[9]);
-      if (distance >= ADV_DISTANCE_NO_TARGET) {
-        ESP_LOGW(TAG, "No radar target in advertised reading (distance=%u), skipping publish",
-                 (unsigned) distance);
+    if (order != Order::DUPLICATE) {
+      ESP_LOGD(TAG, "Advertised reading: time=%u distance=%u battery=%u%% temperature=%d C firmware=%u (%s)",
+               unsigned(adv.timestamp), unsigned(adv.distance), unsigned(adv.battery),
+               int(adv.temperature), unsigned(adv.firmware), order == Order::BASELINE ? "baseline" : "new");
+      if (!adv.valid_distance()) {
+        ESP_LOGW(TAG, "Invalid/no-target advertised reading (distance=%u), skipping publish",
+                 unsigned(adv.distance));
       } else {
-        this->publish_distance_(distance, "advertised");
+        // Set paired metadata before publishing the measurement or timestamp.
+        this->advertisement_is_new_ = (order == Order::NEWER);
+        this->advertisement_age_bound_seconds_ = age_bound;
+        this->advertised_distance_ = adv.distance;
+        this->publish_distance_(adv.distance, "advertised");
         this->publish_last_read_time_();
+        if (this->radar_timestamp_sensor_ != nullptr) {
+          char buf[16];
+          std::snprintf(buf, sizeof(buf), "%u", unsigned(adv.timestamp));
+          this->radar_timestamp_sensor_->publish_state(buf);
+        }
       }
     }
     break;
@@ -457,3 +476,4 @@ void MagnusHawki::do_disconnect_() {
 }  // namespace esphome
 
 #endif  // USE_ESP32
+
