@@ -54,6 +54,74 @@ inline uint64_t uptime_seconds() {
 #endif
 }
 
+// Independent diagnostic telemetry; no wall-clock or BLE connection needed.
+struct Diagnostics {
+  bool beacon_seen=false, marker_seen=false, interval_known=false;
+  uint64_t last_beacon_uptime=0;
+  uint32_t radar_marker=0, radar_interval=0;
+  float last_beacon_rssi=NAN;
+  unsigned ha_clients=0;
+
+  void observe_beacon(float rssi, uint64_t up=uptime_seconds()) {
+    if (!std::isfinite(rssi)) return;  // BLE RSSI sensor may publish NAN at scan end.
+    beacon_seen=true;
+    last_beacon_uptime=up;
+    last_beacon_rssi=rssi;
+  }
+  float beacon_age(uint64_t up=uptime_seconds()) const {
+    return beacon_seen && up>=last_beacon_uptime ? float(up-last_beacon_uptime) : NAN;
+  }
+  void observe_radar(const std::string &raw_timestamp) {
+    if (raw_timestamp.empty() || raw_timestamp.size()>10) return;
+    uint64_t parsed=0;
+    for (char c:raw_timestamp) {
+      if (c<'0' || c>'9') return;
+      parsed=parsed*10+unsigned(c-'0');
+      if (parsed>UINT32_MAX) return;
+    }
+    const uint32_t next=uint32_t(parsed);
+    if (marker_seen) {
+      const uint32_t delta=next-radar_marker;
+      if (delta==0 || delta>=0x80000000UL) return;
+      radar_interval=delta;
+      interval_known=true;
+    }
+    radar_marker=next;
+    marker_seen=true;
+  }
+  float interval_seconds() const { return interval_known ? float(radar_interval) : NAN; }
+  std::string device_time_label() const {
+    if (!marker_seen) return "--";
+    const std::time_t stamp=std::time_t(radar_marker);
+    std::tm converted{};
+    char buf[24];
+    // Interpret the raw epoch as UTC-style calendar fields, never as a calibrated clock.
+    if (uint64_t(stamp)!=radar_marker || !gmtime_r(&stamp,&converted) ||
+        !std::strftime(buf,sizeof(buf),"%Y-%m-%d %H:%M:%S",&converted)) return "--";
+    return buf;
+  }
+  static std::string elapsed_label(float seconds) {
+    if (!std::isfinite(seconds) || seconds<0 || seconds>float(UINT32_MAX)) return "--";
+    const uint64_t s=uint64_t(seconds);
+    char buf[24];
+    std::snprintf(buf,sizeof(buf),"%02llu:%02llu:%02llu",
+      (unsigned long long)(s/3600),(unsigned long long)((s/60)%60),(unsigned long long)(s%60));
+    return buf;
+  }
+  // HA Core uses "Home Assistant <version>" as its native API client identity.
+  // Track overlapping connections without counting ordinary ESPHome log clients.
+  static bool is_ha(const std::string &name) {
+    return name=="Home Assistant" || name.rfind("Home Assistant ",0)==0;
+  }
+  void client_connected(const std::string &name) {
+    if (is_ha(name)) ++ha_clients;
+  }
+  void client_disconnected(const std::string &name) {
+    if (is_ha(name) && ha_clients>0) --ha_clients;
+  }
+  bool ha_connected() const { return ha_clients>0; }
+};
+
 struct Sample { std::time_t time; float raw; bool local; };
 
 struct Monitor {
