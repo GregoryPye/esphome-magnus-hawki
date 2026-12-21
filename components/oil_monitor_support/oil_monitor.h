@@ -25,8 +25,11 @@ struct Geometry {
   float litres(float raw) const {
     if (!valid() || !std::isfinite(raw) || raw <= 0 || raw > 3000) return NAN;
     const double ullage = raw - offset;
-    // Small installation/measurement tolerance at both ends; beyond it is not a valid tank reading.
-    if (ullage < -20 || ullage > height + 20) return NAN;
+    // Allow modest over-range near empty (10% of calibrated tank height,
+    // at least 20 mm). Clamp it to zero rather than suppressing a low-oil alert.
+    // Retain the original 20 mm tolerance near full and reject gross over-range.
+    const double empty_tolerance = std::max(20.0, 0.10 * height);
+    if (ullage < -20 || ullage > height + empty_tolerance) return NAN;
     const double h = std::max(0.0, std::min(height, height - ullage));
     const double straight = height - curve;
     const double total = straight + curve * 0.7853981633974483;
