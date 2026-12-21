@@ -146,10 +146,13 @@ The payload is 10 bytes. BLE stacks report the first two bytes as the "company I
 | 0–3 | 4 | Format, always `3` so far | 3 |
 | 4–35 | 32 | Reading time, Unix seconds, device clock | 1794056291 (2026-11-07 12:58:11 UTC) |
 | 36–49 | 14 | Distance in mm. `16382`/`16383` = no target (the 14-bit counterparts of `99998`/`99999`) | 767 |
-| 50–58 | 9 | Unknown. Seen 0, 24, 28, 36 | 28 |
+| 50–51 | 2 | Unknown; fractional temperature possible but unconfirmed | 0 |
+| 52–58 | 7 | Experimental signed temperature field, +7 °C offset | 7 (14 °C) |
 | 59–65 | 7 | Battery %, the value the Magnus app shows | 82 |
 | 66–71 | 6 | Unused, always 0 so far | 0 |
 | 72–79 | 8 | Firmware version | 19 |
+
+Temperature interpretation (njc-paul in [PR #2](https://github.com/denislooby/esphome-magnus-hawki/pull/2)): extract bits 52–58 as a signed 7-bit integer (subtract 128 if ≥64), then add 7. The result is in whole °C. Observed reference temperatures and the day/night trend support this decode; below-freezing readings and the meaning of bits 50–51 remain unverified.
 
 Behaviour seen on one device in November 2026:
 
@@ -200,7 +203,7 @@ level_%   = oil_depth / tank_height * 100     (clamped to 0–100)
 
 ## Open Questions
 
-- **Unknown advertisement field** (bits 50–58): seen 0, 24, 28 and 36. Possibly temperature or a counter.
+- **Unknown advertisement bits 50–51:** observed zero so far. The suggested fractional-temperature interpretation is unconfirmed.
 - **Measurement bursts after connecting:** how much battery does a burst cost, and can it be avoided while still reading `1962`?
 - **`1930` and `1967`:** not battery. Meaning unknown.
 - **Write-only characteristics** (`1934`, `1963`, `1999`): not explored.
@@ -214,3 +217,4 @@ level_%   = oil_depth / tank_height * 100     (clamped to 0–100)
 4. **Advertisement decoding:** the Magnus app's log screen prints each advertisement's raw payload next to its decoded level, timestamp, firmware and battery. Matching those values bit by bit gave the layout above. Live decoding on an ESP32 then agreed with the connected `1962` reads.
 
 The raw nRF Connect session logs and the ESP32 probe output are kept privately and are not published in this repository.
+
