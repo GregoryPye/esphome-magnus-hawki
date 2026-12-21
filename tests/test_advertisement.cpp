@@ -23,13 +23,34 @@ int main() {
   a.battery=101;
   assert(!a.valid_battery());
   uint32_t bound;
+  auto measure = [](uint32_t time, uint16_t ullage) {
+    return Advertisement{time, ullage, 88, 29, 19};
+  };
   ReadingOrder o;
-  assert(o.observe(1000,5,bound)==Order::BASELINE);
-  assert(o.observe(1000,100,bound)==Order::DUPLICATE);
-  assert(o.observe(2000,101,bound)==Order::NEWER && bound==2);
-  assert(o.observe(1000,200,bound)==Order::OLDER);
-  assert(o.observe(3000,3701,bound)==Order::NEWER && bound==3601);
+  assert(o.observe(measure(1000,390),5,bound)==Order::BASELINE);
+  assert(o.observe(measure(1000,390),100,bound)==Order::DUPLICATE);
+  // Greg's observed failure: new ullage, exactly the same device timestamp.
+  assert(o.observe(measure(1000,605),101,bound)==Order::DISTANCE_CHANGED && bound==2);
+  assert(o.distance==605 && o.marker==1000);
+  assert(o.observe(measure(1000,605),102,bound)==Order::DUPLICATE);
+  // Even unchanged ullage is a new radar reading when timestamp advances.
+  assert(o.observe(measure(2000,605),103,bound)==Order::NEWER && bound==2);
+  assert(o.observe(measure(1000,390),200,bound)==Order::OLDER);
+  assert(o.distance==605 && o.marker==2000);
+  assert(o.observe(measure(3000,16382),300,bound)==Order::INVALID);
+  assert(o.marker==2000 && o.distance==605);
+  assert(o.observe(measure(3000,605),3701,bound)==Order::NEWER && bound==3599);
+  assert(accepted(Order::BASELINE) && !fresh(Order::BASELINE));
+  assert(accepted(Order::DISTANCE_CHANGED) && fresh(Order::DISTANCE_CHANGED));
+  assert(accepted(Order::NEWER) && fresh(Order::NEWER));
+  assert(!accepted(Order::INVALID) && !accepted(Order::OLDER) && !accepted(Order::DUPLICATE));
+  ReadingOrder invalid_first;
+  assert(invalid_first.observe(measure(1000,0),1,bound)==Order::INVALID);
+  assert(!invalid_first.seen);
+  assert(invalid_first.observe(measure(1000,605),2,bound)==Order::BASELINE);
+  assert(invalid_first.observe(measure(1000,16383),3,bound)==Order::INVALID);
+  assert(invalid_first.observe(measure(1000,605),4,bound)==Order::DUPLICATE);
   ReadingOrder wrap;
-  assert(wrap.observe(0xFFFFFFFE,0,bound)==Order::BASELINE);
-  assert(wrap.observe(1,1,bound)==Order::NEWER);
+  assert(wrap.observe(measure(0xFFFFFFFE,600),0,bound)==Order::BASELINE);
+  assert(wrap.observe(measure(1,600),1,bound)==Order::NEWER);
 }

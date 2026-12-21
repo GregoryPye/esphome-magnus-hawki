@@ -373,13 +373,26 @@ bool MagnusHawki::parse_device(const esp32_ble_tracker::ESPBTDevice &device) {
     b[0] = uuid.uuid.uuid16 & 0xFF;
     b[1] = uuid.uuid.uuid16 >> 8;
     std::memcpy(b + 2, md.data.data(), 8);
+    // Temporary debug: report the actual received bytes, even when an
+    // advertisement is rejected or is only a repeat of a previous reading.
+    char raw[21];
+    constexpr char hex[] = "0123456789ABCDEF";
+    for (size_t i = 0; i < sizeof(b); ++i) {
+      raw[2 * i] = hex[b[i] >> 4];
+      raw[2 * i + 1] = hex[b[i] & 0x0F];
+    }
+    raw[20] = '\0';
     Advertisement adv{};
-    if (!decode(b, sizeof(b), adv))
+    if (!decode(b, sizeof(b), adv)) {
+      ESP_LOGD(TAG, "BLE adv raw=%s rejected: unrecognised format", raw);
       continue;
+    }
 
     const uint64_t now = uint64_t(esp_timer_get_time() / 1000000);
     uint32_t age_bound;
-    const auto order = this->advertisement_order_.observe(adv.timestamp, now, age_bound);
+    const auto order = this->advertisement_order_.observe(adv, now, age_bound);
+    ESP_LOGD(TAG, "BLE adv raw=%s timestamp=%u ullage=%u mm decision=%s", raw,
+             unsigned(adv.timestamp), unsigned(adv.distance), order_reason(order));
     if (order == Order::OLDER)
       return true;
 
@@ -397,29 +410,25 @@ bool MagnusHawki::parse_device(const esp32_ble_tracker::ESPBTDevice &device) {
       this->firmware_sensor_->publish_state(adv.firmware);
     }
 
-    if (order != Order::DUPLICATE) {
-      ESP_LOGD(TAG, "Advertised reading: time=%u distance=%u battery=%u%% temperature=%d C firmware=%u (%s)",
-               unsigned(adv.timestamp), unsigned(adv.distance), unsigned(adv.battery),
-               int(adv.temperature), unsigned(adv.firmware), order == Order::BASELINE ? "baseline" : "new");
-      if (!adv.valid_distance()) {
-        ESP_LOGW(TAG, "Invalid/no-target advertised reading (distance=%u), skipping publish",
-                 unsigned(adv.distance));
-      } else {
-        // Set paired metadata before publishing the measurement or timestamp.
-        this->advertisement_is_new_ = (order == Order::NEWER);
-        this->advertisement_age_bound_seconds_ = age_bound;
-        this->advertised_distance_ = adv.distance;
-        this->publish_distance_(adv.distance, "advertised");
-        this->publish_last_read_time_();
-        if (this->radar_timestamp_sensor_ != nullptr) {
-          char buf[16];
-          std::snprintf(buf, sizeof(buf), "%u", unsigned(adv.timestamp));
-          this->radar_timestamp_sensor_->publish_state(buf);
-        }
+    if (accepted(order)) {
+      // Set paired metadata before publishing either sensor. Publish the
+      // timestamp again even when unchanged: ESPHome's local on_value
+      // callback is required to ingest the newly accepted ullage.
+      this->advertisement_is_new_ = fresh(order);
+      this->advertisement_age_bound_seconds_ = age_bound;
+      this->advertised_distance_ = adv.distance;
+      this->publish_distance_(adv.distance, "advertised");
+      this->publish_last_read_time_();
+      if (this->radar_timestamp_sensor_ != nullptr) {
+        char buf[16];
+        std::snprintf(buf, sizeof(buf), "%u", unsigned(adv.timestamp));
+        this->radar_timestamp_sensor_->publish_state(buf);
       }
     }
-    break;
+    return true;
   }
+  ESP_LOGD(TAG, "BLE adv from HAWKi: no recognised measurement payload (%u manufacturer fields)",
+           unsigned(device.get_manufacturer_datas().size()));
   return true;
 }
 

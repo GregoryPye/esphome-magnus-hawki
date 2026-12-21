@@ -28,34 +28,60 @@ inline bool decode(const uint8_t *b, size_t len, Advertisement &out) {
   return true;
 }
 
-enum class Order { BASELINE, DUPLICATE, NEWER, OLDER };
+enum class Order { BASELINE, DUPLICATE, NEWER, DISTANCE_CHANGED, OLDER, INVALID };
+
+inline bool accepted(Order order) {
+  return order == Order::BASELINE || order == Order::NEWER || order == Order::DISTANCE_CHANGED;
+}
+
+inline bool fresh(Order order) {
+  return order == Order::NEWER || order == Order::DISTANCE_CHANGED;
+}
+
+inline const char *order_reason(Order order) {
+  switch (order) {
+    case Order::BASELINE: return "accepted: initial baseline";
+    case Order::NEWER: return "accepted: newer timestamp";
+    case Order::DISTANCE_CHANGED: return "accepted: ullage changed, same timestamp";
+    case Order::DUPLICATE: return "ignored: identical timestamp and ullage";
+    case Order::OLDER: return "rejected: older timestamp";
+    case Order::INVALID: return "rejected: invalid/no-target ullage";
+  }
+  return "unknown";
+}
+
 struct ReadingOrder {
   bool seen{false};
   uint32_t marker{0};
+  uint16_t distance{0};
   uint64_t last_seen{0};
 
-  Order observe(uint32_t timestamp, uint64_t now, uint32_t &age_bound) {
+  Order observe(const Advertisement &adv, uint64_t now, uint32_t &age_bound) {
     age_bound = 0;
+    // An invalid/no-target packet must not hide a later valid reading or
+    // advance the accepted measurement marker.
+    if (!adv.valid_distance()) return Order::INVALID;
     if (!seen) {
       seen = true;
-      marker = timestamp;
+      marker = adv.timestamp;
+      distance = adv.distance;
       last_seen = now;
       return Order::BASELINE;
     }
-    const uint32_t delta = timestamp - marker;
-    if (delta == 0) {
+    const uint32_t delta = adv.timestamp - marker;
+    if (delta == 0 && adv.distance == distance) {
       last_seen = now;
       return Order::DUPLICATE;
     }
-    // Serial number comparison allows the 32-bit timestamp to wrap in 2106.
-    // Old packets cannot reset freshness; a backwards device-clock correction
-    // requires restarting the listener to establish a new baseline.
+    // Preserve the protection against out-of-order packets, including
+    // 32-bit wraparound. A stuck clock is handled by the distance fallback.
     if (delta >= 0x80000000UL) return Order::OLDER;
     const uint64_t gap = now >= last_seen ? now - last_seen : UINT32_MAX;
     age_bound = gap >= UINT32_MAX ? UINT32_MAX : uint32_t(gap) + 1;
-    marker = timestamp;
+    marker = adv.timestamp;
+    distance = adv.distance;
     last_seen = now;
-    return Order::NEWER;
+    return delta == 0 ? Order::DISTANCE_CHANGED : Order::NEWER;
   }
 };
 
