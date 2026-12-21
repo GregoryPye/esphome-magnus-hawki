@@ -18,6 +18,8 @@ DEPENDENCIES = ["magnus_hawki"]
 
 CONF_DISTANCE = "distance"
 CONF_LEVEL = "level"
+CONF_TEMPERATURE = "temperature"
+CONF_FIRMWARE_VERSION = "firmware_version"
 
 CONFIG_SCHEMA = cv.Schema(
     {
@@ -33,6 +35,17 @@ CONFIG_SCHEMA = cv.Schema(
             icon="mdi:gauge",
             accuracy_decimals=1,
             state_class=STATE_CLASS_MEASUREMENT,
+        ),
+        cv.Optional(CONF_TEMPERATURE): sensor.sensor_schema(
+            unit_of_measurement="°C",
+            device_class="temperature",
+            accuracy_decimals=0,
+            state_class=STATE_CLASS_MEASUREMENT,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
+        cv.Optional(CONF_FIRMWARE_VERSION): sensor.sensor_schema(
+            accuracy_decimals=0,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
         ),
         cv.Optional(CONF_BATTERY_LEVEL): sensor.sensor_schema(
             unit_of_measurement=UNIT_PERCENT,
@@ -59,3 +72,13 @@ async def to_code(config):
     if battery_config := config.get(CONF_BATTERY_LEVEL):
         sens = await sensor.new_sensor(battery_config)
         cg.add(parent.set_battery_sensor(sens))
+
+
+
+    if temperature_config := config.get(CONF_TEMPERATURE):
+        sens = await sensor.new_sensor(temperature_config)
+        cg.add(parent.set_temperature_sensor(sens))
+
+    if firmware_config := config.get(CONF_FIRMWARE_VERSION):
+        sens = await sensor.new_sensor(firmware_config)
+        cg.add(parent.set_firmware_sensor(sens))
