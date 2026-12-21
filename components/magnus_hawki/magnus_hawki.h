@@ -1,5 +1,6 @@
 #pragma once
 
+#include "advertisement.h"
 #include "esphome/core/component.h"
 #include "esphome/core/time.h"
 #include "esphome/components/ble_client/ble_client.h"
@@ -42,6 +43,15 @@ class MagnusHawki : public PollingComponent,
   void set_distance_sensor(sensor::Sensor *sensor) { this->distance_sensor_ = sensor; }
   void set_level_sensor(sensor::Sensor *sensor) { this->level_sensor_ = sensor; }
   void set_battery_sensor(sensor::Sensor *sensor) { this->battery_sensor_ = sensor; }
+  void set_temperature_sensor(sensor::Sensor *sensor) { this->temperature_sensor_ = sensor; }
+  void set_firmware_sensor(sensor::Sensor *sensor) { this->firmware_sensor_ = sensor; }
+  void set_radar_timestamp_sensor(text_sensor::TextSensor *sensor) { this->radar_timestamp_sensor_ = sensor; }
+
+  // These describe the last valid advertised reading, not GATT reads.
+  bool advertisement_is_new() const { return this->advertisement_is_new_; }
+  uint32_t advertisement_age_bound_seconds() const { return this->advertisement_age_bound_seconds_; }
+  float advertised_distance() const { return this->advertised_distance_; }
+
   void set_last_read_sensor(text_sensor::TextSensor *sensor) { this->last_read_sensor_ = sensor; }
   void set_tank_height(float height) { this->tank_height_ = height; }
   void set_offset(float offset) { this->offset_ = offset; }
@@ -64,7 +74,10 @@ class MagnusHawki : public PollingComponent,
   sensor::Sensor *distance_sensor_{nullptr};
   sensor::Sensor *level_sensor_{nullptr};
   sensor::Sensor *battery_sensor_{nullptr};
+  sensor::Sensor *temperature_sensor_{nullptr};
+  sensor::Sensor *firmware_sensor_{nullptr};
   text_sensor::TextSensor *last_read_sensor_{nullptr};
+  text_sensor::TextSensor *radar_timestamp_sensor_{nullptr};
 
   uint16_t trigger_handle_{0};   // 1960
   uint16_t result_handle_{0};    // 2014
@@ -72,7 +85,10 @@ class MagnusHawki : public PollingComponent,
   uint16_t debug_handle_{0};     // 1969
   uint8_t cache_reads_pending_{0};
 
-  uint32_t last_adv_timestamp_{0};  // Reading time of the last decoded advertisement
+  ReadingOrder advertisement_order_;
+  bool advertisement_is_new_{false};
+  uint32_t advertisement_age_bound_seconds_{0};
+  float advertised_distance_{0};
 
   float tank_height_{0};
   float offset_{0};
@@ -103,3 +119,4 @@ class MagnusHawkiReadCacheButton : public button::Button, public Parented<Magnus
 }  // namespace esphome
 
 #endif  // USE_ESP32
+
