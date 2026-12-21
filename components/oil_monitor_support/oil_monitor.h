@@ -130,7 +130,7 @@ struct Monitor {
   // 'measured' is receipt wall time for history only, never a HAWKi clock.
   std::time_t measured=0;
   bool have_change=false;
-  uint64_t detected_uptime=0, age_bound_uptime=0;
+  uint64_t detected_uptime=0;
   float override_usage=NAN, override_days=NAN;
   uint64_t override_until=0;
 
@@ -149,15 +149,14 @@ struct Monitor {
       history[key]={stamp,value,local};
     trim(now);
   }
-  // The BLE component establishes ordering and measures the upper age
-  // bound from the previous accepted advertisement, independent of UTC.
-  void ingest_advertisement(float v, bool fresh, uint32_t bound_seconds, std::time_t now,
+  // Start the age timer when a new radar timestamp is detected, not when
+  // a repeated advertisement is received. No HAWKi or wall clock needed.
+  void ingest_advertisement(float v, bool fresh, std::time_t now,
                             uint64_t up=uptime_seconds()) {
     if (!std::isfinite(v) || v<=0 || v>3000) return;
     raw=v;
     // A first frame is a baseline, not evidence of a fresh radar measurement.
     if (!fresh) return;
-    age_bound_uptime=up>=bound_seconds ? up-bound_seconds : 0;
     have_change=true;
     detected_uptime=up;
     measured=now>=1700000000 ? now : 0;
@@ -175,16 +174,16 @@ struct Monitor {
     for (size_t i=0;i<stamps.size();++i) insert(stamps[i],values[i],false,now);
   }
   bool stale(uint64_t up=uptime_seconds()) const {
-    return !have_change || up<age_bound_uptime || up-age_bound_uptime>6*3600;
+    return !have_change || up<detected_uptime || up-detected_uptime>6*3600;
   }
   float age_hours(uint64_t up=uptime_seconds()) const {
-    if(!have_change || up<age_bound_uptime) return NAN;
-    return float(up-age_bound_uptime)/3600.0f;
+    if(!have_change || up<detected_uptime) return NAN;
+    return float(up-detected_uptime)/3600.0f;
   }
   std::string age_label(uint64_t up=uptime_seconds()) const {
-    if(!have_change || up<age_bound_uptime) return "Last read --";
-    // Round the upper bound upward to a minute; display explicitly as elapsed time.
-    const uint64_t minutes=(up-age_bound_uptime+59)/60;
+    if(!have_change || up<detected_uptime) return "Last read --";
+    // Elapsed whole minutes since receipt of the new radar measurement.
+    const uint64_t minutes=(up-detected_uptime)/60;
     char buf[48];
     std::snprintf(buf,sizeof(buf),"Last read %02llu:%02llu ago",
         (unsigned long long)(minutes/60), (unsigned long long)(minutes%60));
