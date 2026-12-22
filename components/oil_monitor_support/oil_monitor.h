@@ -124,10 +124,71 @@ struct Diagnostics {
   bool ha_connected() const { return ha_clients>0; }
 };
 
-struct Sample { std::time_t time; float raw; bool local; };
+struct Sample { std::time_t time; float raw; bool local; uint64_t up=0; };
+
+// A separate volume-quality filter; BLE receipt and raw measurement age
+// are deliberately independent. Every call represents one radar measurement.
+struct LevelFilter {
+  enum class Result { NONE, ACCEPTED, PENDING, INVALID };
+  Result result=Result::NONE;
+  std::vector<float> window;
+  Sample last{}, candidate{}, delivery{};
+  bool has_last=false, has_candidate=false, has_delivery=false;
+  float mean=NAN;
+
+  bool accept(const Sample &s, const Geometry &g, unsigned n, float tolerance) {
+    if (!std::isfinite(g.litres(s.raw))) {
+      has_candidate=false;
+      result=Result::INVALID;
+      return false;
+    }
+    if (has_last && tolerance>0 && std::abs(s.raw-last.raw)>tolerance) {
+      if (!has_candidate || std::abs(s.raw-candidate.raw)>tolerance) {
+        candidate=s;
+        has_candidate=true;
+        result=Result::PENDING;
+        return false;
+      }
+      // Both out-of-band measurements agreed. Replace the old window,
+      // not the historical points. An upward volume step is a delivery.
+      if (s.raw<last.raw) {
+        delivery=s;
+        has_delivery=true;
+      }
+      window.clear();
+      window.push_back(candidate.raw);
+    }
+    // With rejection disabled retain the legacy delivery test.
+    if (has_last && tolerance==0 && g.litres(s.raw)-g.litres(last.raw)>30) {
+      delivery=s;
+      has_delivery=true;
+    }
+    has_candidate=false;
+    window.push_back(s.raw);
+    while (window.size()>n) window.erase(window.begin());
+    double sum=0;
+    for (float v:window) sum+=v;
+    mean=float(sum/window.size());
+    last=s;
+    has_last=true;
+    result=Result::ACCEPTED;
+    return true;
+  }
+};
 
 struct Monitor {
-  std::map<int64_t, Sample> history;
+  // Exact radar receipts, not hourly means. The filtered map contains
+  // only accepted samples and is rebuilt from raw receipts on restore.
+  std::map<int64_t, Sample> raw_history, history;
+  std::vector<Sample> untimed;
+  Geometry calibration{1000,333,1200,0};
+  unsigned average_samples=4;
+  float rejection_mm=100;
+  LevelFilter filter;
+  static constexpr size_t max_samples=512;
+  static bool raw_valid(float v) {
+    return std::isfinite(v) && v>0 && v<16382;
+  }
   float raw=NAN;
   // 'measured' is receipt wall time for history only, never a HAWKi clock.
   std::time_t measured=0;
@@ -147,25 +208,75 @@ struct Monitor {
   uint64_t override_until=0;
 
   void trim(std::time_t now) {
-    while (!history.empty() && history.begin()->second.time < now-8*86400)
-      history.erase(history.begin());
-    while (history.size()>194) history.erase(history.begin());
+    while (!raw_history.empty() && raw_history.begin()->second.time < now-8*86400)
+      raw_history.erase(raw_history.begin());
+    while (raw_history.size()>max_samples) raw_history.erase(raw_history.begin());
   }
-  void insert(std::time_t stamp, float value, bool local, std::time_t now) {
-    if (stamp<=0 || stamp>now+300 || stamp<now-8*86400 ||
-        !std::isfinite(value) || value<=0 || value>3000) return;
-    const int64_t key=stamp/3600;
-    auto it=history.find(key);
-    if (it==history.end() ||
-        (local && (!it->second.local || stamp>=it->second.time)))
-      history[key]={stamp,value,local};
-    trim(now);
+  void insert(std::time_t stamp, float value, bool local, std::time_t now, uint64_t up=0) {
+    if (stamp<1700000000 || stamp>now+300 || stamp<now-8*86400 || !raw_valid(value)) return;
+    auto it=raw_history.find(stamp);
+    if (it==raw_history.end() || local)
+      raw_history[stamp]={stamp,value,local,up};
+  }
+  void rebuild() {
+    filter=LevelFilter{};
+    history.clear();
+    for (const auto &kv:raw_history) {
+      const auto &s=kv.second;
+      if (filter.accept(s,calibration,average_samples,rejection_mm))
+        history[kv.first]={s.time,filter.mean,s.local,s.up};
+    }
+    // An offline ESP32 can still filter using its monotonic clock.
+    for (const auto &s:untimed) filter.accept(s,calibration,average_samples,rejection_mm);
+  }
+  void configure(const Geometry &g, unsigned samples, float tolerance) {
+    samples=std::max(1u,std::min(24u,samples));
+    tolerance=std::isfinite(tolerance) ? std::max(0.0f,std::min(1000.0f,tolerance)) : 100;
+    if (g.height==calibration.height && g.curve==calibration.curve &&
+        g.capacity==calibration.capacity && g.offset==calibration.offset &&
+        average_samples==samples && rejection_mm==tolerance) return;
+    calibration=g;
+    average_samples=samples;
+    rejection_mm=tolerance;
+    rebuild();
+  }
+  float filtered_ullage() const {
+    if (filter.has_last) return filter.mean;
+    // A cached startup baseline can give a provisional level, never a
+    // fresh accepted measurement, timestamp or consumption estimate.
+    return !have_change && std::isfinite(calibration.litres(raw)) ? raw : NAN;
+  }
+  bool rejected() const {
+    return have_change && (filter.result==LevelFilter::Result::PENDING ||
+                           filter.result==LevelFilter::Result::INVALID);
+  }
+  const char *filter_status() const {
+    if (!have_change) return "Awaiting fresh measurement";
+    switch (filter.result) {
+      case LevelFilter::Result::ACCEPTED: return "Accepted";
+      case LevelFilter::Result::PENDING: return "Awaiting confirmation";
+      case LevelFilter::Result::INVALID: return "Outside tank geometry";
+      default: return "No accepted measurement";
+    }
+  }
+  std::time_t accepted_time() const { return filter.has_last ? filter.last.time : 0; }
+  float accepted_age(uint64_t up=uptime_seconds()) const {
+    if (!have_change || !filter.has_last || up<detected_uptime) return NAN;
+    if (measured>0 && filter.last.time>0 && measured>=filter.last.time)
+      return float(elapsed_age(up)+uint64_t(measured-filter.last.time));
+    if (filter.last.local && up>=filter.last.up) return float(up-filter.last.up);
+    return NAN;
+  }
+  bool data_stale(uint64_t up=uptime_seconds()) const {
+    const float age=accepted_age(up);
+    return stale(up) || !std::isfinite(age) || age>6*3600;
   }
   // Reset age on a new accepted measurement (timestamp or ullage changes),
   // never on an identical advertisement or merely reconnecting to HA.
   void ingest_advertisement(float v, bool fresh, std::time_t now,
                             uint64_t up=uptime_seconds()) {
-    if (!std::isfinite(v) || v<=0 || v>3000) return;
+    if (!raw_valid(v)) return;
+    if (fresh && now>=1700000000) sync_wall_time(now,up);
     raw=v;
     // A first frame is a baseline, not evidence of a fresh radar measurement.
     if (!fresh) return;
@@ -174,13 +285,20 @@ struct Monitor {
     restored_age_seconds=0;
     detected_uptime=up;
     measured=now>=1700000000 ? now : 0;
-    if (measured) insert(measured,v,true,now);
+    if (measured) {
+      insert(measured,v,true,now,up);
+      trim(now);
+    } else {
+      untimed.push_back({0,v,true,up});
+      while (untimed.size()>max_samples) untimed.erase(untimed.begin());
+    }
+    rebuild();
   }
   // The component calls this for every accepted advertisement, including its
   // first cached baseline. Keep the marker paired with the valid ullage.
   void ingest_radar(float v, bool fresh, uint32_t marker, std::time_t now,
                     uint64_t up=uptime_seconds()) {
-    if (!std::isfinite(v) || v<=0 || v>3000) return;
+    if (!raw_valid(v)) return;
     marker_seen=true;
     radar_marker=marker;
     ingest_advertisement(v,fresh,now,up);
@@ -191,7 +309,7 @@ struct Monitor {
   // reconnects; receipt time is not the HAWKi clock.
   std::string measurement_reference() const {
     if (!have_change || !marker_seen || measured<1700000000 ||
-        !std::isfinite(raw) || raw<=0 || raw>3000) return "--";
+        !raw_valid(raw)) return "--";
     char buf[48];
     std::snprintf(buf,sizeof(buf),"%u:%u:%lld",unsigned(radar_marker),
       unsigned(raw),static_cast<long long>(measured));
@@ -215,7 +333,10 @@ struct Monitor {
     restored_age_seconds=age;
     detected_uptime=up;
     measured=pending.received;
-    insert(measured,raw,true,pending.ha_now+std::time_t(elapsed));
+    const auto now=pending.ha_now+std::time_t(elapsed);
+    insert(measured,raw,true,now,up);
+    trim(now);
+    rebuild();
     return true;
   }
   // HA supplies current epoch as well as historical receipt time; no SNTP
@@ -227,22 +348,33 @@ struct Monitor {
     unsigned long long marker=0, ullage=0, received=0;
     char trailing=0;
     if (std::sscanf(reference.c_str(),"%llu:%llu:%llu%c",&marker,&ullage,&received,&trailing)!=3 ||
-        marker>UINT32_MAX || ullage==0 || ullage>3000 ||
+        marker>UINT32_MAX || ullage==0 || ullage>=16382 ||
         received<1700000000ULL || received>uint64_t(ha_now) ||
         uint64_t(ha_now)-received>8*86400) return false;
     pending={true,uint32_t(marker),uint32_t(ullage),std::time_t(received),ha_now,up};
     return apply_pending_reference(up);
   }
   void sync_wall_time(std::time_t now, uint64_t up=uptime_seconds()) {
-    // History can acquire a wall time after SNTP sync, without resetting freshness.
-    if(have_change && !measured && now>=1700000000 && up>=detected_uptime) {
-      measured=now-std::time_t(up-detected_uptime);
-      insert(measured,raw,true,now);
+    // Give all offline observations real receipt times, not just the latest.
+    if (now<1700000000) return;
+    bool changed=false;
+    for (const auto &s:untimed) {
+      if (up>=s.up) insert(now-std::time_t(up-s.up),s.raw,true,now,s.up);
+      changed=true;
     }
+    untimed.clear();
+    if (have_change && !measured && up>=detected_uptime) {
+      measured=now-std::time_t(up-detected_uptime);
+      insert(measured,raw,true,now,detected_uptime);
+      changed=true;
+    }
+    if (changed) { trim(now); rebuild(); }
   }
   void import_history(const std::vector<int32_t>& stamps, const std::vector<float>& values, std::time_t now) {
     if (now<1700000000 || stamps.size()!=values.size()) return;
     for (size_t i=0;i<stamps.size();++i) insert(stamps[i],values[i],false,now);
+    trim(now);
+    rebuild();
   }
   // HA's epoch is a fallback if the local SNTP clock has not synced.
   // Once supplied, the monotonic timer keeps it ticking without HA.
@@ -283,13 +415,15 @@ struct Monitor {
         (unsigned long long)(minutes/60), (unsigned long long)(minutes%60));
     return buf;
   }
-  float level(const Geometry& g) const { return g.litres(raw); }
-  // Net change, not sum of downward fluctuations. Avoid reporting a 24h
-  // estimate across a substantial upward step (likely delivery).
+  float level(const Geometry& g) const { return g.litres(filtered_ullage()); }
+  float percent(const Geometry& g) const { return g.percent(filtered_ullage()); }
+  // Net change of two filtered endpoints, never the sum of noisy losses.
   float local_usage(const Geometry& g, std::time_t now, uint64_t up=uptime_seconds()) const {
-    const float current=g.litres(raw);
-    if (stale(up) || measured<=0 || now<1700000000 || !std::isfinite(current)) return NAN;
-    const std::time_t target=measured-86400;
+    const float current=level(g);
+    const auto end=accepted_time();
+    if (data_stale(up) || end<=0 || now<1700000000 || !std::isfinite(current)) return NAN;
+    const std::time_t target=end-86400;
+    if (filter.has_delivery && (filter.delivery.time<=0 || filter.delivery.time>target)) return NAN;
     const Sample* base=nullptr;
     double best=7201;
     for (const auto& kv:history) {
@@ -297,30 +431,20 @@ struct Monitor {
       double delta=std::abs(std::difftime(s.time,target));
       if (delta<best && std::isfinite(g.litres(s.raw))) {best=delta; base=&s;}
     }
-    if (!base || best>5400) return NAN;
-    float previous=g.litres(base->raw);
-    for (const auto& kv:history) {
-      const auto& s=kv.second;
-      if (s.time<=base->time || s.time>measured) continue;
-      const float v=g.litres(s.raw);
-      if (!std::isfinite(v)) continue;
-      if (v-previous>30.0f) return NAN;
-      previous=v;
-    }
-    if (current-previous>30.0f) return NAN;
-    const double elapsed=std::difftime(measured,base->time);
+    if (!base || best>5400 || (filter.has_delivery && base->time<filter.delivery.time)) return NAN;
+    const double elapsed=std::difftime(end,base->time);
     if (elapsed<=0) return NAN;
     return float(std::max(0.0, (g.litres(base->raw)-current)*86400.0/elapsed));
   }
   bool has_override(uint64_t up) const { return up<override_until; }
   float usage(const Geometry& g, std::time_t now, uint64_t up=uptime_seconds()) const {
-    if (stale(up) || !std::isfinite(level(g))) return NAN;
+    if (data_stale(up) || !std::isfinite(level(g))) return NAN;
     if (has_override(up) && std::isfinite(override_usage) && override_usage>=0) return override_usage;
     return local_usage(g,now,up);
   }
   float days(const Geometry& g, float alert, std::time_t now, uint64_t up=uptime_seconds()) const {
     float amount=level(g);
-    if (!std::isfinite(amount) || stale(up)) return NAN;
+    if (!std::isfinite(amount) || data_stale(up)) return NAN;
     float reserve=g.capacity*alert/100.0f;
     if (amount<=reserve) return 0;
     if (has_override(up) && std::isfinite(override_days) && override_days>=0) return override_days;
