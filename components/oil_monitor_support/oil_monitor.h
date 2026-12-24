@@ -153,7 +153,13 @@ struct Diagnostics {
   bool ha_connected() const { return ha_clients>0; }
 };
 
-struct Sample { std::time_t time; float raw; bool local; uint64_t up=0; };
+struct Sample {
+  std::time_t time; float raw; bool local; uint64_t up=0;
+  // Filled only on derived, accepted history points.
+  unsigned window_count=0;
+  std::time_t window_start=0;
+};
+struct DailyUsage { float rate=NAN; unsigned days=0; };
 
 // A separate volume-quality filter; BLE receipt and raw measurement age
 // are deliberately independent. Every call represents one radar measurement.
@@ -161,6 +167,7 @@ struct LevelFilter {
   enum class Result { NONE, ACCEPTED, PENDING, INVALID };
   Result result=Result::NONE;
   std::vector<float> window;
+  std::vector<std::time_t> window_times;
   Sample last{}, candidate{}, delivery{};
   bool has_last=false, has_candidate=false, has_delivery=false;
   float mean=NAN;
@@ -185,7 +192,9 @@ struct LevelFilter {
         has_delivery=true;
       }
       window.clear();
+      window_times.clear();
       window.push_back(candidate.raw);
+      window_times.push_back(candidate.time);
     }
     // With rejection disabled retain the legacy delivery test.
     if (has_last && tolerance==0 && g.litres(s.raw)-g.litres(last.raw)>30) {
@@ -194,7 +203,11 @@ struct LevelFilter {
     }
     has_candidate=false;
     window.push_back(s.raw);
-    while (window.size()>n) window.erase(window.begin());
+    window_times.push_back(s.time);
+    while (window.size()>n) {
+      window.erase(window.begin());
+      window_times.erase(window_times.begin());
+    }
     double sum=0;
     for (float v:window) sum+=v;
     mean=float(sum/window.size());
@@ -253,7 +266,8 @@ struct Monitor {
     for (const auto &kv:raw_history) {
       const auto &s=kv.second;
       if (filter.accept(s,calibration,average_samples,rejection_mm))
-        history[kv.first]={s.time,filter.mean,s.local,s.up};
+        history[kv.first]={s.time,filter.mean,s.local,s.up,
+                           unsigned(filter.window.size()),filter.window_times.front()};
     }
     // An offline ESP32 can still filter using its monotonic clock.
     for (const auto &s:untimed) filter.accept(s,calibration,average_samples,rejection_mm);
@@ -464,10 +478,47 @@ struct Monitor {
     return float(std::max(0.0, (g.litres(base->raw)-current)*86400.0/elapsed));
   }
   bool has_override(uint64_t up) const { return up<override_until; }
+  // Estimate a daily rate over the longest complete interval (up to a week).
+  // Both endpoints use the configured, fully populated moving average.
+  // Interpolate only between nearby accepted points; never extrapolate.
+  // A confirmed delivery requires a wholly new post-delivery averaging window.
+  DailyUsage daily_forecast(const Geometry& g, std::time_t now,
+                            uint64_t up=uptime_seconds()) const {
+    if (data_stale(up) || !std::isfinite(level(g))) return {};
+    if (has_override(up) && std::isfinite(override_usage) && override_usage>=0)
+      return {override_usage,0};
+    const auto end=accepted_time();
+    if (end<=0 || now<1700000000) return {};
+    const auto eligible=[&](const Sample& s) {
+      return s.window_count>=average_samples && s.window_start>0 &&
+             std::isfinite(g.litres(s.raw)) &&
+             (!filter.has_delivery ||
+              (filter.delivery.time>0 && s.window_start>=filter.delivery.time));
+    };
+    const auto last=history.find(end);
+    if (last==history.end() || !eligible(last->second)) return {};
+    const float current=g.litres(last->second.raw);
+    for (unsigned n=7; n>0; --n) {
+      const auto target=end-std::time_t(n)*86400;
+      const auto hi=history.lower_bound(target);
+      if (hi==history.end() || !eligible(hi->second)) continue;
+      double base;
+      if (hi->first==target) base=g.litres(hi->second.raw);
+      else {
+        if (hi==history.begin()) continue;
+        auto lo=hi; --lo;
+        if (!eligible(lo->second) || target-lo->first>5400 ||
+            hi->first-target>5400) continue;
+        const double f=double(target-lo->first)/double(hi->first-lo->first);
+        const double low=g.litres(lo->second.raw), high=g.litres(hi->second.raw);
+        base=low+(high-low)*f;
+      }
+      return {float(std::max(0.0,(base-current)/n)),n};
+    }
+    return {};
+  }
   float usage(const Geometry& g, std::time_t now, uint64_t up=uptime_seconds()) const {
-    if (data_stale(up) || !std::isfinite(level(g))) return NAN;
-    if (has_override(up) && std::isfinite(override_usage) && override_usage>=0) return override_usage;
-    return local_usage(g,now,up);
+    return daily_forecast(g,now,up).rate;
   }
   float days(const Geometry& g, float alert, std::time_t now, uint64_t up=uptime_seconds()) const {
     float amount=level(g);
