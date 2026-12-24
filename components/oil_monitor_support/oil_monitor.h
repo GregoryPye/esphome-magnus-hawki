@@ -15,30 +15,59 @@
 
 namespace oil_monitor {
 struct Geometry {
+  // Heights are measured from the outlet plane to the tank brim.
+  // Capacity is AVAILABLE brimful volume, excluding oil below the outlet.
   double height, curve, capacity, offset;
+  // Optional enlarged band directly beneath the roof. Areas are percentages
+  // of the reference straight body section, not percentages of capacity.
+  // Defaults reproduce the previous model exactly.
+  double band_height=0, band_area_percent=100;
+  double lower_area_percent=100, roof_area_percent=100;
+
   bool valid() const {
     return std::isfinite(height) && std::isfinite(curve) && std::isfinite(capacity) &&
-           std::isfinite(offset) && height > 0 && capacity > 0 && curve >= 0 && curve <= height;
+           std::isfinite(offset) && std::isfinite(band_height) &&
+           std::isfinite(band_area_percent) && std::isfinite(lower_area_percent) &&
+           std::isfinite(roof_area_percent) &&
+           height > 0 && capacity > 0 && curve >= 0 && curve <= height &&
+           band_height >= 0 && band_height <= height-curve &&
+           band_area_percent > 0 && lower_area_percent > 0 &&
+           lower_area_percent <= 100 && roof_area_percent > 0;
   }
-  // Constant length, straight sides below a half-elliptic roof.
-  // Calibrated to full internal volume, not recommended fill volume.
+  bool operator==(const Geometry& other) const {
+    return height==other.height && curve==other.curve &&
+      capacity==other.capacity && offset==other.offset &&
+      band_height==other.band_height && band_area_percent==other.band_area_percent &&
+      lower_area_percent==other.lower_area_percent && roof_area_percent==other.roof_area_percent;
+  }
+  // Integral of horizontal cross-sectional area, in reference-area-mm.
+  // Lower section tapers linearly from the specified area at the outlet
+  // to 100% at the enlarged band. Band area is constant; the upper section
+  // is a half-elliptic roof with an effective area factor for profiling.
+  // The integral is analytical; no numerical loops on the ESP32.
+  double volume_weight(double h) const {
+    const double straight=height-curve;
+    const double lower=straight-band_height;
+    const double x=std::max(0.0,std::min(h,lower));
+    const double lo=lower_area_percent/100.0;
+    double volume=lo*x;
+    if (lower>0) volume+=(1-lo)*x*x/(2*lower);
+    volume+=band_area_percent/100.0*std::max(0.0,std::min(band_height,h-lower));
+    if (curve>0 && h>straight) {
+      const double t=std::max(0.0,std::min(1.0,(h-straight)/curve));
+      volume+=roof_area_percent/100.0*curve*0.5*
+        (std::asin(t)+t*std::sqrt(std::max(0.0,1.0-t*t)));
+    }
+    return volume;
+  }
   float litres(float raw) const {
     if (!valid() || !std::isfinite(raw) || raw <= 0 || raw > 3000) return NAN;
-    const double ullage = raw - offset;
-    // Allow modest over-range near empty (10% of calibrated tank height,
-    // at least 20 mm). Clamp it to zero rather than suppressing a low-oil alert.
-    // Retain the original 20 mm tolerance near full and reject gross over-range.
-    const double empty_tolerance = std::max(20.0, 0.10 * height);
-    if (ullage < -20 || ullage > height + empty_tolerance) return NAN;
-    const double h = std::max(0.0, std::min(height, height - ullage));
-    const double straight = height - curve;
-    const double total = straight + curve * 0.7853981633974483;
-    double volume = h;
-    if (curve > 0 && h > straight) {
-      const double t = std::max(0.0, std::min(1.0, (h - straight) / curve));
-      volume = straight + curve * 0.5 * (std::asin(t) + t * std::sqrt(std::max(0.0, 1.0-t*t)));
-    }
-    return float(capacity * volume / total);
+    const double ullage=raw-offset;
+    // Preserve the near-empty tolerance and reject gross over-range values.
+    const double empty_tolerance=std::max(20.0,0.10*height);
+    if (ullage < -20 || ullage > height+empty_tolerance) return NAN;
+    const double h=std::max(0.0,std::min(height,height-ullage));
+    return float(capacity*volume_weight(h)/volume_weight(height));
   }
   float percent(float raw) const { return 100.0f * litres(raw) / capacity; }
 };
@@ -232,9 +261,7 @@ struct Monitor {
   void configure(const Geometry &g, unsigned samples, float tolerance) {
     samples=std::max(1u,std::min(24u,samples));
     tolerance=std::isfinite(tolerance) ? std::max(0.0f,std::min(1000.0f,tolerance)) : 100;
-    if (g.height==calibration.height && g.curve==calibration.curve &&
-        g.capacity==calibration.capacity && g.offset==calibration.offset &&
-        average_samples==samples && rejection_mm==tolerance) return;
+    if (g==calibration && average_samples==samples && rejection_mm==tolerance) return;
     calibration=g;
     average_samples=samples;
     rejection_mm=tolerance;
