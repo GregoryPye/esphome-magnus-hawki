@@ -19,8 +19,11 @@ int main() {
   assert(m.wall_now(0,80)==now+60);
   assert(m.measurement_reference()==ref);
   assert(m.history.size()==2);
-  assert(m.usage(g,m.wall_now(0,20),20)>0);
-  assert(m.days(g,10,m.wall_now(0,20),20)>0);
+  assert(m.local_usage(g,m.wall_now(0,20),20)>0);
+  // Sparse restored history supports the legacy 24h rate but does not
+  // include two complete four-sample moving-average endpoints.
+  assert(std::isnan(m.usage(g,m.wall_now(0,20),20)));
+  assert(std::isnan(m.days(g,10,m.wall_now(0,20),20)));
   assert(!m.stale(20+5*3600) && m.stale(21+5*3600));
   // An identical marker but new ullage is a genuinely new local measurement.
   m.ingest_radar(610,true,marker,now+120,140);
