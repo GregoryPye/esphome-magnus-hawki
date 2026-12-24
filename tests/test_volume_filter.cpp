@@ -96,7 +96,91 @@ int main() {
   record(usage,200,31); record(usage,205,32);
   assert(std::isnan(usage.usage(g,t+32*3600,32*3600)));
   for(unsigned h=33;h<=56;++h) record(usage,205+float(h-32),h);
-  assert(std::isfinite(usage.usage(g,t+56*3600,56*3600)));
+  assert(std::isfinite(usage.local_usage(g,t+56*3600,56*3600)));
+  assert(std::isnan(usage.usage(g,t+56*3600,56*3600)));
+  for(unsigned h=57;h<=59;++h) record(usage,205+float(h-32),h);
+  assert(usage.daily_forecast(g,t+59*3600,59*3600).days==1);
+  // Longest whole rolling-day window, with a fully populated 12-point filter.
+  const Geometry box{1000,0,1000,0};
+  Monitor average;
+  average.configure(box,12,100);
+  for(unsigned h=0;h<=203;++h) {
+    record(average,300+float(h)+float(h>155?h-155:0),h);
+    const auto f=average.daily_forecast(box,t+h*3600,h*3600);
+    const unsigned expected_days=h<35?0:std::min(7u,(h-11)/24);
+    assert(f.days==expected_days);
+    assert(std::isfinite(f.rate)==(expected_days>0));
+    if (expected_days) {
+      const auto base=average.history.at(t+(h-24*expected_days)*3600);
+      assert(near(f.rate,(box.litres(base.raw)-average.level(box))/expected_days));
+      if(h<=155) assert(near(f.rate,24));
+    }
+  }
+  const auto last=t+203*3600;
+  const auto forecast=average.daily_forecast(box,last,203*3600);
+  assert(forecast.days==7 && forecast.rate<average.local_usage(box,last,203*3600));
+  assert(near(average.days(box,10,last,203*3600),
+              (average.level(box)-100)/forecast.rate));
+  assert(std::isnan(average.usage(box,last+7*3600,210*3600)));
+  // Raw history restored from HA gives the same forecast without waiting
+  // another week. The eighth day of retained raw receipts supplies warmup.
+  std::vector<int32_t> restored_times;
+  std::vector<float> restored_values;
+  for(const auto& kv:average.raw_history) {
+    restored_times.push_back(int32_t(kv.first));
+    restored_values.push_back(kv.second.raw);
+  }
+  Monitor restored_average;
+  restored_average.configure(box,12,100);
+  restored_average.ingest_radar(average.raw,false,average.radar_marker,0,1);
+  assert(restored_average.restore_state(restored_times,restored_values,
+    average.measurement_reference(),last,2));
+  auto restored_forecast=restored_average.daily_forecast(box,last,2);
+  assert(restored_forecast.days==7 && near(restored_forecast.rate,forecast.rate));
+  // Override remains distinct from rolling 24h measurements.
+  const auto local24=average.local_usage(box,last,203*3600);
+  average.set_override(30,12,60,203*3600);
+  assert(near(average.usage(box,last,203*3600),30));
+  assert(average.daily_forecast(box,last,203*3600).days==0);
+  assert(near(average.local_usage(box,last,203*3600),local24));
+  assert(near(average.days(box,10,last,203*3600),12));
+  // A confirmed fill excludes all prior measurements and mixed windows.
+  Monitor postfill;
+  postfill.configure(box,12,100);
+  for(unsigned h=0;h<100;++h) record(postfill,600+float(h),h);
+  assert(postfill.daily_forecast(box,t+99*3600,99*3600).days==3);
+  for(unsigned h=100;h<=160;++h) {
+    record(postfill,300+float(h-100),h);
+    if(h==100) assert(postfill.rejected());
+    else {
+      auto f=postfill.daily_forecast(box,t+h*3600,h*3600);
+      const unsigned n=h<136?0:(h-112)/24;
+      assert(f.days==n);
+      if(n) assert(near(f.rate,24));
+      else assert(std::isnan(f.rate));
+    }
+  }
+  // Irregular arrival times use interpolation instead of choosing a
+  // possibly offset endpoint. A missing qualifying bracket is not guessed.
+  Monitor irregular;
+  irregular.configure(box,1,100);
+  for(unsigned h=0;h<=72;++h) {
+    if(h>=22 && h<=26) continue;
+    const unsigned elapsed=h*3600+(h%5)*30;
+    irregular.ingest_radar(300+float(elapsed)/3600,true,1000+h,t+elapsed,elapsed);
+  }
+  const unsigned e=72*3600+60;
+  auto ir=irregular.daily_forecast(box,t+e,e);
+  assert(ir.days==3 && near(ir.rate,24));
+  // 48-hour target is in the gap, so a shorter window is selected.
+  Monitor gap;
+  gap.configure(box,1,100);
+  for(unsigned h=6;h<=72;++h) {
+    if(h>=22 && h<=26) continue;
+    record(gap,300+float(h),h);
+  }
+  assert(gap.daily_forecast(box,t+72*3600,72*3600).days==1);
+
   // Near empty tolerance retained. Physically valid but large drop: wait
   // one independent measurement, no early warning calculation.
   Monitor empty;
