@@ -26,6 +26,19 @@ int main() {
   assert(near(g.litres(325),910.52835));
   assert(near(g.litres(330),901.38585));
   assert(near(g.percent(325),100*g.litres(325)/1330));
+  // Operational capacity changes percentage and reserve, not the volume.
+  auto nominal=g; nominal.operational_capacity=1250;
+  assert(nominal.valid() && nominal.level_capacity()==1250 && g.level_capacity()==1330);
+  assert(near(nominal.litres(325),g.litres(325)));
+  assert(near(nominal.percent(325),100*g.litres(325)/1250));
+  assert(near(nominal.litres(10),1330) && near(nominal.percent(10),106.4));
+  assert(tank_fill_pixels(nominal.percent(10),166)==166);
+  assert(tank_fill_pixels(103,166)==166 && tank_fill_pixels(100,166)==166);
+  assert(tank_fill_pixels(50,166)==83 && tank_fill_pixels(NAN,166)==0);
+  assert(tank_fill_pixels(-10,166)==0 && tank_fill_pixels(70,0)==0);
+  assert(nominal.percent(750)==0);
+  auto bad_nominal=nominal; bad_nominal.operational_capacity=NAN;
+  assert(!bad_nominal.valid());
   // The three areas are continuous in volume across boundaries,
   // with distinct local slopes. Raw measurement includes +10 offset.
   const double area=1330/g.volume_weight(740);
@@ -64,5 +77,15 @@ int main() {
     assert(m.calibration==altered);
     assert(near(m.level(m.calibration),altered.litres(mean)));
   }
+  m.configure(nominal,12,100);
+  assert(m.calibration==nominal && m.raw_history.size()==raw_count);
+  assert(near(m.level(nominal),g.litres(mean)));
+  m.set_override(4,NAN,60,11*3600);
+  assert(near(m.days(nominal,10,start+11*3600,11*3600),
+              (m.level(nominal)-125)/4));
+  assert(near(m.days(g,10,start+11*3600,11*3600),
+              (m.level(g)-133)/4));
+  assert(m.age_duration_label(11*3600+33*60)=="0:33 ago");
+  assert(Monitor{}.age_duration_label(0)=="--");
   std::cout<<"Kat geometry: "<<g.litres(325)<<" L at 325 mm raw ullage. Tests passed.\n";
 }
