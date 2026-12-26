@@ -400,7 +400,7 @@ bool MagnusHawki::parse_device(const esp32_ble_tracker::ESPBTDevice &device) {
         (!this->battery_sensor_->has_state() || this->battery_sensor_->state != adv.battery)) {
       this->battery_sensor_->publish_state(adv.battery);
     }
-    // Experimental decode from njc-paul's PR #2 comment.
+    // Experimental signed temperature; no empirical ambient-temperature offset.
     if (this->temperature_sensor_ != nullptr &&
         (!this->temperature_sensor_->has_state() || this->temperature_sensor_->state != adv.temperature)) {
       this->temperature_sensor_->publish_state(adv.temperature);
