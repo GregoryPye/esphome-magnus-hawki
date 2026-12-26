@@ -6,9 +6,13 @@ int main() {
   const uint8_t sample[]{0x33,0x06,0xF2,0xAE,0xF6,0x2F,0x70,0x90,0x02,0x13};
   assert(decode(sample,10,a));
   assert(a.timestamp==1794056291 && a.distance==767 && a.battery==82 && a.firmware==19);
-  assert(a.temperature==14 && a.valid_distance() && a.valid_battery());
+  assert(a.temperature==7 && a.valid_distance() && a.valid_battery());
   const uint8_t cold[]{0xE3,0x7C,0x3F,0x35,0x0E,0x24,0xB0,0x6F,0x02,0x13};
-  assert(decode(cold,10,a) && a.temperature==2);
+  assert(decode(cold,10,a) && a.temperature==-5);
+  const uint8_t today[]{0x43,0xDC,0xFB,0xB2,0x56,0x14,0x70,0xA0,0x02,0x13};
+  assert(decode(today,10,a) && a.temperature==7 && a.distance==325 && a.battery==84);
+  const uint8_t zero[]{0x33,0x06,0xF2,0xAE,0xF6,0x2F,0x00,0x90,0x02,0x13};
+  assert(decode(zero,10,a) && a.temperature==0);
   const uint8_t missing[]{0x23,0xA9,0xDA,0x98,0xE6,0xFF,0x63,0xE0,0x02,0x13};
   assert(decode(missing,10,a) && a.distance==16382 && !a.valid_distance() && a.battery==92);
   assert(!decode(sample,9,a));
