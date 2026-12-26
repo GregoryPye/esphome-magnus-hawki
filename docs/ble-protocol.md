@@ -147,12 +147,12 @@ The payload is 10 bytes. BLE stacks report the first two bytes as the "company I
 | 4–35 | 32 | Reading time, Unix seconds, device clock | 1794056291 (2026-11-07 12:58:11 UTC) |
 | 36–49 | 14 | Distance in mm. `16382`/`16383` = no target (the 14-bit counterparts of `99998`/`99999`) | 767 |
 | 50–51 | 2 | Unknown; fractional temperature possible but unconfirmed | 0 |
-| 52–58 | 7 | Experimental signed temperature field, +7 °C offset | 7 (14 °C) |
+| 52–58 | 7 | Experimental signed temperature field, no empirical offset | 7 (7 °C) |
 | 59–65 | 7 | Battery %, the value the Magnus app shows | 82 |
 | 66–71 | 6 | Unused, always 0 so far | 0 |
 | 72–79 | 8 | Firmware version | 19 |
 
-Temperature interpretation (njc-paul in [PR #2](https://github.com/denislooby/esphome-magnus-hawki/pull/2)): extract bits 52–58 as a signed 7-bit integer (subtract 128 if ≥64), then add 7. The result is in whole °C. Observed reference temperatures and the day/night trend support this decode; below-freezing readings and the meaning of bits 50–51 remain unverified.
+Temperature interpretation (njc-paul in [PR #2](https://github.com/denislooby/esphome-magnus-hawki/pull/2)): extract bits 52–58 as a signed 7-bit integer (subtract 128 if ≥64). This deployment reports that uncorrected value in whole °C. The PR suggested adding 7 °C, but comparison with nearby outdoor observations at Kat's installation on 24–25 December 2026 found the uncorrected readings closer to ambient air temperature. This remains experimental, not a manufacturer-calibrated ambient temperature measurement; the meaning of bits 50–51 remains unverified.
 
 Behaviour seen on one device in November 2026:
 
