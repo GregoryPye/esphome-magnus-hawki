@@ -141,7 +141,7 @@ invalid frames as full or empty tanks.
 | `distance` | mm | Raw distance from radar sensor to oil surface |
 | `level` | % | Oil level percentage (requires `tank_height`) |
 | `battery_level` | % | HAWKi battery, decoded from advertisements (the value the Magnus app shows); values over 100 are ignored |
-| `temperature` | °C | Experimental sensor temperature from advertisements (not calibrated ambient air temperature) |
+| `temperature` | °C | Experimental signed sensor temperature from advertisements, without the suggested +7 °C offset (not calibrated ambient air temperature) |
 | `firmware_version` | — | Raw advertised firmware version byte |
 
 **Text Sensor Platform**
