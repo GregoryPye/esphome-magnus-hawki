@@ -5,7 +5,8 @@
 namespace esphome::magnus_hawki {
 
 // Format reverse-engineered by Huckcity (PR #2, denislooby/esphome-magnus-hawki).
-// Temperature interpretation by njc-paul in that PR's discussion.
+// Signed temperature field identified by njc-paul in that PR discussion.
+// Report the uncorrected value; the suggested +7 C offset did not match Kat's observations.
 struct Advertisement {
   uint32_t timestamp;
   uint16_t distance;
@@ -23,7 +24,7 @@ inline bool decode(const uint8_t *b, size_t len, Advertisement &out) {
   out.distance = (b[4] >> 4) | (uint16_t(b[5]) << 4) | (uint16_t(b[6] & 3) << 12);
   out.battery = (b[7] >> 3) | ((b[8] & 3) << 5);
   const int raw = ((b[7] & 7) << 4) | (b[6] >> 4);
-  out.temperature = (raw >= 64 ? raw - 128 : raw) + 7;
+  out.temperature = raw >= 64 ? raw - 128 : raw;
   out.firmware = b[9];
   return true;
 }
