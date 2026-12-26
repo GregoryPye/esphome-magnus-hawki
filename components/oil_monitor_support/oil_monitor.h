@@ -23,12 +23,19 @@ struct Geometry {
   // Defaults reproduce the previous model exactly.
   double band_height=0, band_area_percent=100;
   double lower_area_percent=100, roof_area_percent=100;
+  // Nominal capacity is the percentage/alert reference, never a volume cap.
+  // Zero preserves the legacy use of brimful capacity as the reference.
+  double operational_capacity=0;
+  double level_capacity() const {
+    return operational_capacity>0 ? operational_capacity : capacity;
+  }
 
   bool valid() const {
     return std::isfinite(height) && std::isfinite(curve) && std::isfinite(capacity) &&
            std::isfinite(offset) && std::isfinite(band_height) &&
            std::isfinite(band_area_percent) && std::isfinite(lower_area_percent) &&
            std::isfinite(roof_area_percent) &&
+           std::isfinite(operational_capacity) && operational_capacity>=0 &&
            height > 0 && capacity > 0 && curve >= 0 && curve <= height &&
            band_height >= 0 && band_height <= height-curve &&
            band_area_percent > 0 && lower_area_percent > 0 &&
@@ -38,7 +45,8 @@ struct Geometry {
     return height==other.height && curve==other.curve &&
       capacity==other.capacity && offset==other.offset &&
       band_height==other.band_height && band_area_percent==other.band_area_percent &&
-      lower_area_percent==other.lower_area_percent && roof_area_percent==other.roof_area_percent;
+      lower_area_percent==other.lower_area_percent && roof_area_percent==other.roof_area_percent &&
+      operational_capacity==other.operational_capacity;
   }
   // Integral of horizontal cross-sectional area, in reference-area-mm.
   // Lower section tapers linearly from the specified area at the outlet
@@ -69,7 +77,7 @@ struct Geometry {
     const double h=std::max(0.0,std::min(height,height-ullage));
     return float(capacity*volume_weight(h)/volume_weight(height));
   }
-  float percent(float raw) const { return 100.0f * litres(raw) / capacity; }
+  float percent(float raw) const { return 100.0f * litres(raw) / level_capacity(); }
 };
 
 // Monotonic elapsed time: independent of HAWKi time, NTP, BST, or HA.
@@ -152,6 +160,11 @@ struct Diagnostics {
   }
   bool ha_connected() const { return ha_clients>0; }
 };
+
+inline int tank_fill_pixels(float percent, int height) {
+  if (!std::isfinite(percent) || height<=0) return 0;
+  return int(std::max(0.0f,std::min(100.0f,percent))*height/100.0f+0.5f);
+}
 
 struct Sample {
   std::time_t time; float raw; bool local; uint64_t up=0;
@@ -456,6 +469,15 @@ struct Monitor {
         (unsigned long long)(minutes/60), (unsigned long long)(minutes%60));
     return buf;
   }
+  // Compact summary footer: e.g. 0:33 ago. Other pages retain age_label().
+  std::string age_duration_label(uint64_t up=uptime_seconds()) const {
+    if(!have_change || up<detected_uptime) return "--";
+    const uint64_t minutes=elapsed_age(up)/60;
+    char buf[32];
+    std::snprintf(buf,sizeof(buf),"%llu:%02llu ago",
+        (unsigned long long)(minutes/60), (unsigned long long)(minutes%60));
+    return buf;
+  }
   float level(const Geometry& g) const { return g.litres(filtered_ullage()); }
   float percent(const Geometry& g) const { return g.percent(filtered_ullage()); }
   // Net change of two filtered endpoints, never the sum of noisy losses.
@@ -523,7 +545,7 @@ struct Monitor {
   float days(const Geometry& g, float alert, std::time_t now, uint64_t up=uptime_seconds()) const {
     float amount=level(g);
     if (!std::isfinite(amount) || data_stale(up)) return NAN;
-    float reserve=g.capacity*alert/100.0f;
+    float reserve=g.level_capacity()*alert/100.0f;
     if (amount<=reserve) return 0;
     if (has_override(up) && std::isfinite(override_days) && override_days>=0) return override_days;
     float u=usage(g,now,up);
